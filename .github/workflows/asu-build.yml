@@ -1,3 +1,16 @@
+# ★★★ 2026-10-23 安全修复: 用户输入不再直接插值进 run:
+#
+#   原来有 6 处把 inputs.* 直接拼进 run 步骤的单引号里, 例如:
+#     D='${{ inputs.defaults }}'      <- defaults 是自由文本的 uci-defaults 脚本
+#     FS='${{ inputs.filesystem }}'   <- filesystem 当时后端完全没校验
+#   GitHub Actions 的表达式是在 shell 执行【之前】做文本替换的, 所以:
+#     只要值里含一个单引号, 就能提前闭合引号并注入任意命令
+#     而构建机持有可写仓库的 PAT, 可进而接管仓库 / 读取 Actions 密钥
+#
+#   修法: 全部改用顶层 env: 里已定义好的变量, 在 run: 里以 "$VAR" 引用
+#     这些 env 的取值同样是表达式, 但作为【环境变量】传入, 不参与 shell 文本拼接
+#   语义等价: 原写法与新写法都是「一个参数、不做词分割」, make 收到的参数一样
+#
 name: asu-build
 run-name: asu-${{ inputs.request_hash }}
 
@@ -97,7 +110,7 @@ jobs:
       - name: 下载 ImageBuilder
         run: |
           set -euo pipefail
-          V='${{ inputs.version }}'; T='${{ inputs.target }}'
+          V="$VERSION"; T="$TARGET"
           BASE="https://downloads.immortalwrt.org/releases/$V/targets/$T"
           if [ -s ib.tar ]; then echo 命中缓存; else
             curl -sSL --max-time 120 "$BASE/" -o index.html
@@ -112,7 +125,7 @@ jobs:
         run: |
           set -euo pipefail
           cd ib
-          make manifest PROFILE='${{ inputs.profile }}' PACKAGES='${{ inputs.packages }}' STRIP_ABI=1 > /tmp/manifest.txt 2>/tmp/manifest.err || {
+          make manifest PROFILE="$PROFILE" PACKAGES="$PACKAGES" STRIP_ABI=1 > /tmp/manifest.txt 2>/tmp/manifest.err || {
             echo 'make manifest 失败'; tail -40 /tmp/manifest.err; exit 1; }
           echo "manifest 行数: $(wc -l < /tmp/manifest.txt)"
           head -3 /tmp/manifest.txt
@@ -152,7 +165,7 @@ jobs:
       - name: 准备 uci-defaults（首次启动脚本）
         run: |
           set -euo pipefail
-          D='${{ inputs.defaults }}'
+          D="$DEFAULTS_USED"
           if [ -n "$D" ]; then
             mkdir -p ib/asu-files/etc/uci-defaults
             printf '%s\n' "$D" > ib/asu-files/etc/uci-defaults/99-asu-defaults
@@ -276,15 +289,15 @@ jobs:
           EXTRA=''
           # 官方 build.py: ROOTFS_PARTSIZE / ROOTFS_FILESYSTEM
           ROOTFS_ARGS=''
-          RS='${{ inputs.rootfs_size_mb }}'
-          FS='${{ inputs.filesystem }}'
+          RS="$ROOTFS_SIZE_MB"
+          FS="$FILESYSTEM"
           [ -n "$RS" ] && ROOTFS_ARGS="$ROOTFS_ARGS ROOTFS_PARTSIZE=$RS"
           [ -n "$FS" ] && ROOTFS_ARGS="$ROOTFS_ARGS ROOTFS_FILESYSTEM=$FS"
           echo "ROOTFS_ARGS=$ROOTFS_ARGS"
           if [ -d asu-files ]; then EXTRA='FILES=asu-files'; fi
           PKGHASH="${PKG_HASH:0:12}"
           echo "EXTRA=$EXTRA  EXTRA_IMAGE_NAME=$PKGHASH"
-          make image PROFILE='${{ inputs.profile }}' PACKAGES='${{ inputs.packages }}' EXTRA_IMAGE_NAME="$PKGHASH" $EXTRA $ROOTFS_ARGS -j"$(nproc)" 2>&1 | tee /tmp/build.log | tail -60
+          make image PROFILE="$PROFILE" PACKAGES="$PACKAGES" EXTRA_IMAGE_NAME="$PKGHASH" $EXTRA $ROOTFS_ARGS -j"$(nproc)" 2>&1 | tee /tmp/build.log | tail -60
 
       - name: 收集产物
         run: |
